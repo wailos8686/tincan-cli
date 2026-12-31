@@ -17,6 +17,7 @@ use crossterm::event::{
     KeyModifiers, MouseButton, MouseEvent, MouseEventKind,
 };
 use tokio::sync::{mpsc, watch};
+use unicode_segmentation::UnicodeSegmentation;
 
 use crate::audio::MicTest;
 use crate::audio::blip::Blip;
@@ -1029,10 +1030,12 @@ async fn handle_key(
 
         KeyCode::Backspace => {
             app.edited();
-            if app.input.pop().is_some()
-                && let (Some(v), Some(click)) = (voice, app.click_for(BACKSPACE))
-            {
-                v.play(click);
+            // One visible character: an emoji or accented letter can be several `char`s.
+            if let Some((start, _)) = app.input.grapheme_indices(true).next_back() {
+                app.input.truncate(start);
+                if let (Some(v), Some(click)) = (voice, app.click_for(BACKSPACE)) {
+                    v.play(click);
+                }
             }
         }
 
@@ -1819,6 +1822,27 @@ mod tests {
                 "f{f} did nothing"
             );
             assert_eq!(outcomes[0], outcomes[1], "ctrl+{letter} must match f{f}");
+        }
+    }
+
+    #[tokio::test]
+    async fn backspace_removes_one_whole_visible_character() {
+        for (typed, left) in [
+            ("hi 👨\u{200d}👩\u{200d}👧", "hi "),
+            ("cafe\u{301}", "caf"),
+            ("abc", "ab"),
+            ("", ""),
+        ] {
+            let (cmd_tx, _cmd_rx) = mpsc::channel(16);
+            let mut app = test_chat_app(0);
+            app.input = typed.into();
+
+            let backspace = KeyEvent::new(KeyCode::Backspace, KeyModifiers::NONE);
+            handle_key(&mut app, backspace, &cmd_tx, None)
+                .await
+                .unwrap();
+
+            assert_eq!(app.input, left, "after one backspace on {typed:?}");
         }
     }
 
